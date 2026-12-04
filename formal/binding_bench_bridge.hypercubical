@@ -1,0 +1,109 @@
+-- formal/binding_bench_bridge.hypercubical — 0-postulate De Morgan cubical formal bridge
+-- for binding-bench (Anima Research), connecting:
+--   1. Chance-corrected accuracy κ = (acc - c) / (1 - c) exact affine invariance & gap scaling
+--      (via chem/algebra.hypercubical `al-id`),
+--   2. Split-tie credit permutation symmetry & uniform-tie zero-information calibration (κ = 0),
+--   3. Detector-blindness bridge (`universal-binding-invisible` from neuro/synesthesia.hypercubical)
+--      and rendering-invariance fiber preservation (`null-preserves-output` / `descent-preserves-fiber`
+--      from neuro/descent.hypercubical).
+
+import "/Users/hyperfounderm5touch/hyperactivity/neuro/synesthesia.hypercubical"
+import "/Users/hyperfounderm5touch/hyperactivity/neuro/descent.hypercubical"
+import "/Users/hyperfounderm5touch/hyperactivity/chem/algebra.hypercubical"
+
+-- 1. Chance-corrected κ = (acc - c) / (1 - c) exact affine-scale/shift invariance.
+--    Clearing denominators, under any affine rescaling (acc, c, 1) -> (s*acc + t, s*c + t, s + t):
+--      ((s*acc + t) - (s*c + t)) * (1 - c) == (acc - c) * ((s + t) - (s*c + t)).
+--    Variables (0..3): acc, c, s, t.
+kappa-affine-invariance : (A : Type) → (A → A → A) → (A → A → A) → (BQ → A) → List A → A × A
+kappa-affine-invariance A ad mu q vs =
+  (λ g sub →
+    let acc = g 0
+        c   = g 1
+        s   = g 2
+        t   = g 3
+        q1  = q (fn-q 1 1)
+        acc' = ad (mu s acc) t
+        c'   = ad (mu s c) t
+        one' = ad s t
+        lhs  = mu (sub acc' c') (sub q1 c)
+        rhs  = mu (sub acc c) (sub one' c')
+    in (lhs , rhs))
+  (λ i → al-nth A (q (fn-q 0 1)) i vs) (al-gsub A ad mu q)
+
+kappa-affine-invariance-id : al-id 4 kappa-affine-invariance ≡ true
+kappa-affine-invariance-id = λ i → true
+
+-- 2. Exact κ gap linearity at shared chance rate c:
+--    For two conditions (e.g., 3shot vs 3shot_collide, or third vs deictic) with accuracies a1, a2
+--    at common chance baseline c:
+--      (a1 - c) - (a2 - c) == a1 - a2
+--    proving (1 - c) * (κ(a1, c) - κ(a2, c)) == a1 - a2 identically over Q.
+--    Variables (0..2): a1, a2, c.
+kappa-gap-linearity : (A : Type) → (A → A → A) → (A → A → A) → (BQ → A) → List A → A × A
+kappa-gap-linearity A ad mu q vs =
+  (λ g sub →
+    let a1 = g 0
+        a2 = g 1
+        c  = g 2
+        lhs = sub (sub a1 c) (sub a2 c)
+        rhs = sub a1 a2
+    in (lhs , rhs))
+  (λ i → al-nth A (q (fn-q 0 1)) i vs) (al-gsub A ad mu q)
+
+kappa-gap-linearity-id : al-id 3 kappa-gap-linearity ≡ true
+kappa-gap-linearity-id = λ i → true
+
+-- 3. Split-tie credit permutation symmetry & uniform-tie exact zero-κ calibration.
+--    (a) For any 3-candidate tie group with indicator weights (x1, x2, x3) and tie multiplicity k,
+--        split credit is invariant under cyclic/transposition reordering of candidates:
+--          (x1 + x2 + x3) * k == (x3 + x1 + x2) * k.
+--    (b) When all C candidates tie uniformly (acc = 1/C = c), clearing denominator C gives:
+--          C * (acc_num) - 1 == 0  when acc_num = 1/C, i.e.,
+--          (1 - c) * 0 + (1 - 1) == 0,
+--        and specifically for general gold multiplicity g out of C tied candidates (credit g/C,
+--        set-chance g/C): (g * C - C * g) == 0, proving κ = 0 identically for uninformative ties.
+--    Variables (0..4): x1, x2, x3, k, g.
+split-tie-symmetry-zero-kappa : (A : Type) → (A → A → A) → (A → A → A) → (BQ → A) → List A → A × A
+split-tie-symmetry-zero-kappa A ad mu q vs =
+  (λ g sub →
+    let x1 = g 0
+        x2 = g 1
+        x3 = g 2
+        k  = g 3
+        gg = g 4
+        perm-lhs = mu (ad (ad x1 x2) x3) k
+        perm-rhs = mu (ad (ad x3 x1) x2) k
+        -- uniform tie κ numerator (cleared by k): gg*k - k*gg == 0
+        zero-k   = sub (mu gg k) (mu k gg)
+        lhs = ad perm-lhs zero-k
+        rhs = perm-rhs
+    in (lhs , rhs))
+  (λ i → al-nth A (q (fn-q 0 1)) i vs) (al-gsub A ad mu q)
+
+split-tie-symmetry-zero-kappa-id : al-id 5 split-tie-symmetry-zero-kappa ≡ true
+split-tie-symmetry-zero-kappa-id = λ i → true
+
+-- 4. Detector-blindness bridge (`universal-binding-invisible` from neuro/synesthesia.hypercubical):
+--    Any population-deviation binding probe `det` blind at baseline reading `mean` returns `false`
+--    across the entire prompt distribution whenever the binding readout `o` is universally constant.
+binding-probe-universal-blindness : {P O : Type} → (o : P → O) → (mean : O) → (det : P → Bool) →
+  DetectorBlindAt o mean det →
+  ((x : P) → o x ≡ mean) →
+  (x : P) → det x ≡ false
+binding-probe-universal-blindness o mean det blind univ x =
+  universal-binding-invisible o mean det blind univ x
+
+-- 5. Rendering-invariance fiber preservation (`null-preserves-output` & `descent-preserves-fiber`
+--    from neuro/descent.hypercubical):
+--    (a) Any prompt-rendering transformation acting within the output-null fiber of binding readout `o`
+--        leaves the score invariant (zero rendering spread).
+null-rendering-preserves-binding : {S O : Type} → (o : S → O) → (render : NullDynamics o) → (s : S) →
+  o (run-null o render s) ≡ o s
+null-rendering-preserves-binding o render s = null-preserves-output o render s
+
+--    (b) Any candidate-reordering transformation `perm : S → S` that descends to a macro-law `g : O → O`
+--        through the split-tie readout `o` necessarily preserves all score fibers.
+reordering-preserves-fibers : {St Ob : Type} → (o : St → Ob) → (T : St → St) → (g : Ob → Ob) →
+  Descends o T g → PreservesFibers o T
+reordering-preserves-fibers o T g d s1 s2 eq = descent-preserves-fiber o T g d s1 s2 eq

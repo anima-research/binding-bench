@@ -39,18 +39,58 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from binding_bench.binding.readers import split_tie_credit
 from binding_bench.bindprobes import deixis as deixis_family
 from binding_bench.bindprobes.base import cell_key
 from binding_bench.bindprobes.items import CONDITIONS, FAMILY_NAMES, family
-from binding_bench.riders.aggregate import cc_acc, cc_point, check_rows, load
+from binding_bench.riders.aggregate import BOOT, _cc, check_rows, load
 
 Row = Mapping[str, Any]
 TABLES_MD = "bindprobes_tables.md"
 SUMMARY_JSON = "bindprobes_summary.json"
 
 
+def _row_credit(r: Row) -> float:
+    """Split-tie accuracy credit in [0, 1] matching README.md.
+
+    When ``cand_lps`` and ``gold`` are present, exact ties at the maximum
+    logprob split credit ``1 / len(tied)`` without dict-order bias; synthetic
+    rows lacking ``cand_lps`` fall back to ``gold_rank_cand == 1``.
+    """
+    cand_lps = r.get("cand_lps")
+    gold = r.get("gold")
+    if cand_lps and gold in cand_lps:
+        return split_tie_credit(cand_lps, gold)
+    return 1.0 if r["gold_rank_cand"] == 1 else 0.0
+
+
 def _acc(rows: Sequence[Row]) -> float:
-    return float(np.mean([r["gold_rank_cand"] == 1 for r in rows])) if rows else float("nan")
+    return float(np.mean([_row_credit(r) for r in rows])) if rows else float("nan")
+
+
+def cc_point(rows: Sequence[Row]) -> float:
+    """Chance-corrected accuracy (split-tie credit), point estimate only."""
+    if not rows:
+        return float("nan")
+    acc = _acc(rows)
+    chance = float(np.mean([1.0 / r["n_candidates"] for r in rows]))
+    return _cc(acc, chance)
+
+
+def cc_acc(rows: Sequence[Row]) -> tuple[float, float, float]:
+    """Chance-corrected accuracy (split-tie credit) with bootstrap 95% CI."""
+    credits = np.array([_row_credit(r) for r in rows], dtype=float)
+    chance = np.array([1.0 / r["n_candidates"] for r in rows], dtype=float)
+
+    def cc(idx: np.ndarray) -> float:
+        return _cc(float(credits[idx].mean()), float(chance[idx].mean()))
+
+    n = len(rows)
+    point = cc(np.arange(n))
+    rng = np.random.default_rng(17)
+    boots = [cc(rng.integers(0, n, n)) for _ in range(BOOT)]
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return point, float(lo), float(hi)
 
 
 def cell_metrics(rows: Sequence[Row], error_types: Sequence[str]) -> dict[str, float]:
@@ -176,8 +216,8 @@ def _paired_non_base(r: Row) -> bool:
     return r["family"] == DEIXIS and r.get("variant", "deictic") != "deictic"
 
 
-def _correct(r: Row) -> bool:
-    return bool(r["gold_rank_cand"] == 1)
+def _correct(r: Row) -> float:
+    return _row_credit(r)
 
 
 def twin_consistency(x_rows: Sequence[Row], twin_rows: Sequence[Row]) -> dict[str, float]:
@@ -190,7 +230,7 @@ def twin_consistency(x_rows: Sequence[Row], twin_rows: Sequence[Row]) -> dict[st
                 "joint": float("nan"), "dependence": float("nan"), "chance2": float("nan")}
     px = float(np.mean([_correct(a) for a, _ in pairs]))
     pt = float(np.mean([_correct(b) for _, b in pairs]))
-    joint = float(np.mean([_correct(a) and _correct(b) for a, b in pairs]))
+    joint = float(np.mean([_correct(a) * _correct(b) for a, b in pairs]))
     chance2 = float(np.mean([1.0 / a["n_candidates"] / b["n_candidates"] for a, b in pairs]))
     return {"n_pairs": float(len(pairs)), "p_x": px, "p_twin": pt, "joint": joint,
             "dependence": joint - px * pt, "chance2": chance2}

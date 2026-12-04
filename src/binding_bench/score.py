@@ -22,6 +22,7 @@ rider runner treats it as a name-verification failure.
 
 from __future__ import annotations
 
+import warnings
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 import torch
@@ -73,17 +74,32 @@ def score_logprob_batch(logits_fn: LogitsFn, tokenizer: Any, items: Sequence[Any
 
     results: list[dict[str, Any]] = []
     for r, it in enumerate(items):
+        item_id = _get(it, "id")
         last = logits[r, lens[r] - 1].float()
         logsm = torch.log_softmax(last, dim=-1)
         probs = logsm.exp()
-        entropy = float(-(probs * logsm).sum())
+        # Guard against 0.0 * (-inf) = NaN when logits contain -inf masks
+        entropy_terms = torch.where(probs > 0, probs * logsm, torch.zeros_like(probs))
+        entropy = float(-entropy_terms.sum())
         cands = []
+        seen_first: dict[int, str] = {}
         for c in _get(it, "candidates"):
             cids = tok.encode(c, add_special_tokens=False)
-            first = cids[0]
+            if not cids:
+                raise ValueError(f"candidate {c!r} in item {item_id!r} tokenized to 0 tokens")
+            first = int(cids[0])
+            if first in seen_first and seen_first[first] != c:
+                warnings.warn(
+                    f"item {item_id!r}: distinct candidates {seen_first[first]!r} and {c!r} "
+                    f"share first token id {first}",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            else:
+                seen_first[first] = c
             cands.append({
                 "text": c,
-                "id": int(first),
+                "id": first,
                 "n_tokens": len(cids),  # runner treats >1 as a verification failure
                 "logprob": float(logsm[first]),
                 "rank_full": int((logsm > logsm[first]).sum()) + 1,
@@ -93,7 +109,7 @@ def score_logprob_batch(logits_fn: LogitsFn, tokenizer: Any, items: Sequence[Any
             tv, ti = logsm.topk(top_n)
             top = [{"token": tok.decode([int(i)]), "id": int(i), "logprob": float(v)}
                    for v, i in zip(tv, ti)]
-        results.append({"id": _get(it, "id"), "prompt_tokens": lens[r],
+        results.append({"id": item_id, "prompt_tokens": lens[r],
                         "entropy": entropy, "candidates": cands, "top": top})
     return results
 

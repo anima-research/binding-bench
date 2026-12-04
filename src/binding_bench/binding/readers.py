@@ -35,11 +35,28 @@ def _pnorm(r: Row, obj: str) -> float:
     return math.exp(lps[obj] - mx) / sum(math.exp(v - mx) for v in lps.values())
 
 
-def _ok(r: Row, gold_key: str = "gold") -> bool:
-    return max(r["cand_lps"], key=r["cand_lps"].get) == r[gold_key]
+def split_tie_credit(cand_lps: Mapping[str, float], target: Any) -> float:
+    """Credit in [0, 1] splitting exact max-logprob ties equally (dict-order invariant).
+
+    ``target`` may be a single candidate key or a collection of gold keys (set-binding),
+    in which case the credit is ``|tied ∩ target| / |tied|``.
+    """
+    if not cand_lps:
+        return 0.0
+    mx = max(cand_lps.values())
+    tied = [k for k, v in cand_lps.items() if v == mx]
+    if isinstance(target, (set, frozenset, list, tuple)):
+        return sum(1 for k in tied if k in target) / len(tied)
+    return (1.0 / len(tied)) if target in tied else 0.0
+
+
+def _ok(r: Row, gold_key: str = "gold") -> float:
+    return split_tie_credit(r["cand_lps"], r[gold_key])
 
 
 def boot_ci(xs: Sequence[float], n: int = 2000, seed: int = 0) -> tuple[float, float]:
+    if not xs:
+        return float("nan"), float("nan")
     rng = random.Random(seed)
     k = len(xs)
     means = sorted(sum(rng.choice(xs) for _ in range(k)) / k for _ in range(n))
@@ -67,17 +84,23 @@ def joinlite(rows: Sequence[Row]) -> dict[str, Any]:
         def acc(q: str, arm: str = "orig") -> float:
             return sum(_ok(by[(s, q, arm)]) for s in sc if (s, q, arm) in by) / len(sc)
 
-        third_ok = [s for s in sc if _ok(by[(s, "third", "orig")])]
+        third_w = {s: _ok(by[(s, "third", "orig")]) for s in sc if (s, "third", "orig") in by}
+        third_den = sum(third_w.values())
+        you_given_lookup = (
+            sum(w * _ok(by[(s, "addressee", "orig")]) for s, w in third_w.items() if w > 0 and (s, "addressee", "orig") in by)
+            / third_den
+            if third_den > 0
+            else 0.0
+        )
         cell: dict[str, Any] = {"scenes": len(sc), "lookup": acc("third"), "I": acc("self"), "you": acc("addressee"),
-                                "you_given_lookup": sum(_ok(by[(s, "addressee", "orig")]) for s in third_ok)
-                                / max(1, len(third_ok)), "chance": 1 / (4 if P == 3 else 3)}
+                                "you_given_lookup": you_given_lookup, "chance": 1 / (4 if P == 3 else 3)}
         if P == 2:
             for q in ("self", "addressee"):
                 d = [_pnorm(by[(s, q, "orig")], by[(s, q, "orig")]["gold"])
                      - _pnorm(by[(s, q, "swap")], by[(s, q, "orig")]["gold"]) for s in sc]
                 cell[f"swap_{q}"] = _shift(d)
-            inv = sum(max(by[(s, "addressee", "orig")]["cand_lps"], key=by[(s, "addressee", "orig")]["cand_lps"].get)
-                      == by[(s, "self", "orig")]["gold"] for s in sc)
+            inv = sum(split_tie_credit(by[(s, "addressee", "orig")]["cand_lps"], by[(s, "self", "orig")]["gold"])
+                      for s in sc)
             cell["you_to_speaker_obj"] = inv / len(sc)
         out[f"P{P}"] = cell
     return out
@@ -231,7 +254,7 @@ def register(rows: Sequence[Row]) -> dict[str, Any]:
             n, k = len(r["candidates"]), len(r["gold_set"])
             p_set = sum(_pnorm(r, o) for o in r["gold_set"])
             soft[r["base_id"]] = (p_set - k / n) / (1 - k / n)
-            hits.append(float(max(r["cand_lps"], key=r["cand_lps"].get) in r["gold_set"]))
+            hits.append(split_tie_credit(r["cand_lps"], r["gold_set"]))
             chance.append(k / n)
         hit, ch = sum(hits) / len(hits), sum(chance) / len(chance)
         out[f"set/{reg}/{cond}"] = {"items": len(soft), "soft": _shift(list(soft.values())), "hit1": hit,
